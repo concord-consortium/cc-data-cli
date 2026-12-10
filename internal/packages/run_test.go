@@ -99,19 +99,27 @@ func TestRunGivesThePackageTheRunnersLayout(t *testing.T) {
 	skipOnWindows(t, "the entrypoint is a shell script")
 	dir, files := shellPackage(t, `env > "$RD_OUTPUT_DIR/../env.txt"
 cp "$RD_SCOPE_FILE" "$RD_OUTPUT_DIR/../scope.json"
-ls -A > "$RD_OUTPUT_DIR/../ls.txt"
-ls -l run.sh > "$RD_OUTPUT_DIR/../mode.txt"
+pwd -P > "$RD_OUTPUT_DIR/../cwd.txt"
+ls -A > "$RD_OUTPUT_DIR/../work.txt"
+ls -A "$(dirname "$0")" > "$RD_OUTPUT_DIR/../ls.txt"
+ls -l "$(dirname "$0")/run.sh" > "$RD_OUTPUT_DIR/../mode.txt"
 echo ok > "$RD_OUTPUT_DIR/display.md"
 `, map[string]string{"local-data/x.csv": "secret"})
 	var stderr bytes.Buffer
 	environ := []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/r", "LC_ALL=C", "https_proxy=http://proxy:3128", "AWS_SECRET_ACCESS_KEY=leak"}
 	o := runOpts(t, dir, files, environ, &stderr)
 	o.CCData = "/opt/shared/bin/cc-data"
+	run := filepath.Join(dir, RunDirName)
+	if err := os.MkdirAll(filepath.Join(run, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run, "work", "stale.txt"), []byte("last run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	res, err := Run(context.Background(), o)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
-	run := filepath.Join(dir, RunDirName)
 	if res.DisplayPath != filepath.Join(run, "out", "display.md") {
 		t.Errorf("display path %s", res.DisplayPath)
 	}
@@ -160,12 +168,30 @@ echo ok > "$RD_OUTPUT_DIR/display.md"
 		t.Errorf("scope.json keys = %v", keys)
 	}
 
+	cwd, err := os.ReadFile(filepath.Join(run, "cwd.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCwd, err := filepath.EvalSymlinks(filepath.Join(run, "work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(cwd)); got != wantCwd {
+		t.Errorf("working directory %s, want %s", got, wantCwd)
+	}
+	work, err := os.ReadFile(filepath.Join(run, "work.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(work)); len(got) != 0 {
+		t.Errorf("working directory starts holding %v, want it empty", got)
+	}
 	ls, err := os.ReadFile(filepath.Join(run, "ls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Fields(string(ls)); strings.Join(got, ",") != "manifest.json,run.sh" {
-		t.Errorf("working directory holds %v, want only what build ships", got)
+		t.Errorf("staged package holds %v, want only what build ships", got)
 	}
 	mode, err := os.ReadFile(filepath.Join(run, "mode.txt"))
 	if err != nil {
@@ -392,7 +418,7 @@ func TestRunKeepsItsTreePrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for rel, want := range map[string]os.FileMode{
-		".": 0o700, "pkg": 0o700, "in": 0o700, "out": 0o700, "bin": 0o700, "data": 0o700,
+		".": 0o700, "pkg": 0o700, "in": 0o700, "out": 0o700, "bin": 0o700, "work": 0o700, "data": 0o700,
 		"in/scope.json": 0o600, ".gitignore": 0o600,
 	} {
 		info, err := os.Stat(filepath.Join(run, rel))

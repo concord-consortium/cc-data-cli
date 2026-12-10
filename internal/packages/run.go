@@ -134,7 +134,8 @@ func Run(ctx context.Context, o RunOptions) (Result, error) {
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, command, args...)
-	cmd.Dir = paths.pkg
+	// The runner starts a package in its own HOME, not beside its code, so run does too.
+	cmd.Dir = paths.work
 	cmd.Env = environment(o.Environ(), env, binDir)
 	cmd.Stdout = o.Stderr
 	cmd.Stderr = o.Stderr
@@ -154,7 +155,7 @@ func Run(ctx context.Context, o RunOptions) (Result, error) {
 	return ReadResult(paths.out)
 }
 
-type runPaths struct{ pkg, in, out, bin, data string }
+type runPaths struct{ pkg, in, out, bin, work, data string }
 
 // prepare empties and rebuilds the run tree, keeping only data/ from one run to the next. Every
 // directory it removes or creates under the package must be a real directory, so a link left
@@ -165,6 +166,7 @@ func prepare(run string, files Files) (runPaths, error) {
 		in:   filepath.Join(run, "in"),
 		out:  filepath.Join(run, "out"),
 		bin:  filepath.Join(run, "bin"),
+		work: filepath.Join(run, "work"),
 		data: filepath.Join(run, "data"),
 	}
 	if err := ensureRealDir(run); err != nil {
@@ -173,7 +175,7 @@ func prepare(run string, files Files) (runPaths, error) {
 	if err := ignoreAll(run); err != nil {
 		return p, err
 	}
-	for _, d := range []string{p.pkg, p.in, p.out, p.bin} {
+	for _, d := range []string{p.pkg, p.in, p.out, p.bin, p.work} {
 		if _, err := os.Lstat(d); err == nil {
 			if err := RealDir(d); err != nil {
 				return p, fmt.Errorf("refusing to empty %s: it is a link or not a directory", d)
@@ -193,7 +195,7 @@ func prepare(run string, files Files) (runPaths, error) {
 	if err != nil {
 		return p, err
 	}
-	p = runPaths{filepath.Join(abs, "pkg"), filepath.Join(abs, "in"), filepath.Join(abs, "out"), filepath.Join(abs, "bin"), filepath.Join(abs, "data")}
+	p = runPaths{filepath.Join(abs, "pkg"), filepath.Join(abs, "in"), filepath.Join(abs, "out"), filepath.Join(abs, "bin"), filepath.Join(abs, "work"), filepath.Join(abs, "data")}
 	for _, rel := range files.Paths {
 		if err := copyFile(filepath.Join(files.Dir, filepath.FromSlash(rel)), filepath.Join(p.pkg, filepath.FromSlash(rel)), files.Modes[rel]); err != nil {
 			return p, err
