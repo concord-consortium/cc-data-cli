@@ -399,8 +399,9 @@ func TestEngineSpillsToAPrivateDirectoryItRemoves(t *testing.T) {
 	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
 		t.Errorf("temp_directory is %o, want 0700: a spill can hold student data", info.Mode().Perm())
 	}
-	if _, err := e.Query(context.Background(), "SET temp_directory = '.tmp'"); err == nil {
-		t.Error("a query could move temp_directory after the lock")
+	if rows, err := e.Query(context.Background(), "SET temp_directory = '.tmp'"); err == nil {
+		rows.Close()
+		t.Error("a query could move temp_directory")
 	}
 	e.Close()
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
