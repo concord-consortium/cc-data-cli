@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -374,5 +375,35 @@ func appendPage(t *testing.T, seg *store.Segment, recs [][]byte, at time.Time, k
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEngineSpillsToAPrivateDirectoryItRemoves(t *testing.T) {
+	d := newDS(t, "ds")
+	e, err := Open(context.Background(), []DatasetSpec{{DS: d}}, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(e.tempDir) })
+	var dir string
+	if err := e.conn.QueryRowContext(context.Background(), "SELECT current_setting('temp_directory')").Scan(&dir); err != nil {
+		t.Fatal(err)
+	}
+	if dir != e.tempDir || !filepath.IsAbs(dir) {
+		t.Fatalf("temp_directory = %q, want the engine's own absolute directory %q", dir, e.tempDir)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Errorf("temp_directory is %o, want 0700: a spill can hold student data", info.Mode().Perm())
+	}
+	if _, err := e.Query(context.Background(), "SET temp_directory = '.tmp'"); err == nil {
+		t.Error("a query could move temp_directory after the lock")
+	}
+	e.Close()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("temp_directory %s still exists after Close (%v)", dir, err)
 	}
 }

@@ -26,6 +26,8 @@ type Engine struct {
 	db   *sql.DB
 	conn *sql.Conn
 	warn io.Writer
+	// tempDir is where a query past the memory limit spills.
+	tempDir string
 	// pinned holds the views registered from a Parquet, so a later query can
 	// notice the copy going stale and put the view back on its raw artifacts.
 	pinned []pinnedView
@@ -206,7 +208,14 @@ func (e *Engine) lockSandbox(ctx context.Context, allowed []string) error {
 	for i, d := range allowed {
 		quoted[i] = sqlStr(d)
 	}
+	// DuckDB's default is .tmp in the working directory, which may be read-only.
+	tempDir, err := os.MkdirTemp("", "cc-data-duckdb-")
+	if err != nil {
+		return fmt.Errorf("sandbox setup: %w", err)
+	}
+	e.tempDir = tempDir
 	stmts := []string{
+		fmt.Sprintf("SET temp_directory = %s", sqlStr(tempDir)),
 		fmt.Sprintf("SET allowed_directories = [%s]", strings.Join(quoted, ", ")),
 		"SET enable_external_access = false",
 		"SET autoinstall_known_extensions = false",
@@ -241,15 +250,19 @@ func (e *Engine) Query(ctx context.Context, query string) (*sql.Rows, error) {
 	return e.conn.QueryContext(ctx, query)
 }
 
-// Close releases the connection and database.
+// Close releases the connection and database, then removes the spill directory.
 func (e *Engine) Close() error {
 	if e.conn != nil {
 		e.conn.Close()
 	}
+	var err error
 	if e.db != nil {
-		return e.db.Close()
+		err = e.db.Close()
 	}
-	return nil
+	if e.tempDir != "" {
+		os.RemoveAll(e.tempDir)
+	}
+	return err
 }
 
 // reservedSchemaNames are DuckDB built-in schemas a multi-dataset registration
