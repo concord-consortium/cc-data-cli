@@ -75,9 +75,11 @@ error object on stdout.`,
 			if !validFormat(format) {
 				return output.Usagef("invalid --format %q (want table|csv|json|jsonl)", format)
 			}
-			// Ctrl-C cancels the query rather than killing the process, so Close removes the spill folder.
+			// The first Ctrl-C cancels the query, so Close removes the spill folder; a second kills,
+			// in case the output is stuck writing to a pipe nobody reads.
 			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 			defer stop()
+			context.AfterFunc(ctx, stop)
 			e, err := duck.Open(ctx, specs, allowDirs, output.Stderr())
 			if err != nil {
 				return output.Internalf("%v", err)
