@@ -133,6 +133,7 @@ echo ok > "$RD_OUTPUT_DIR/display.md"
 		"RD_DATA_DIR":          filepath.Join(run, "data"),
 		"RD_SCOPE_FILE":        filepath.Join(run, "in", "scope.json"),
 		"RD_OUTPUT_DIR":        filepath.Join(run, "out"),
+		"TMPDIR":               filepath.Join(run, "tmp"),
 		"RD_REPORT_SERVER_URL": "https://report.example",
 		"LC_ALL":               "C",
 		"HOME":                 "/home/r",
@@ -281,7 +282,7 @@ func TestRunWarnsAndRunsWhenApplicabilityIsUnconfirmed(t *testing.T) {
 
 func TestRunKillsAtTheBound(t *testing.T) {
 	skipOnWindows(t, "the entrypoint is a shell script")
-	dir, files := shellPackage(t, "sleep 30 &\nwait\n", nil)
+	dir, files := shellPackage(t, "echo spill > \"$TMPDIR/spill\"\nsleep 30 &\nwait\n", nil)
 	var stderr bytes.Buffer
 	o := runOpts(t, dir, files, []string{"PATH=" + os.Getenv("PATH")}, &stderr)
 	o.Timeout = 300 * time.Millisecond
@@ -290,6 +291,9 @@ func TestRunKillsAtTheBound(t *testing.T) {
 	var failed *Failed
 	if !errors.As(err, &failed) || !strings.Contains(err.Error(), "past its") || time.Since(start) > 5*time.Second {
 		t.Errorf("err = %v after %v", err, time.Since(start))
+	}
+	if _, err := os.Stat(filepath.Join(dir, RunDirName, "tmp", "spill")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a killed package's temp file outlived the run (%v)", err)
 	}
 }
 

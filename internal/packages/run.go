@@ -28,7 +28,7 @@ const RunDirName = ".cc-data-run"
 // credential, reach the server through any proxy, and run at all. These names match in any
 // case, so the lower-case proxy spellings pass; the LC_ prefix matches as written.
 var passthrough = []string{
-	"HOME", "PATH", "USER", "LOGNAME", "LANG", "TZ", "TMPDIR",
+	"HOME", "PATH", "USER", "LOGNAME", "LANG", "TZ",
 	"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR",
 	"HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY",
 	// Windows has no release, but CI builds and tests there.
@@ -115,6 +115,7 @@ func Run(ctx context.Context, o RunOptions) (Result, error) {
 		"RD_SCOPE_FILE":  scopePath,
 		"RD_DATA_DIR":    paths.data,
 		"RD_OUTPUT_DIR":  paths.out,
+		"TMPDIR":         paths.tmp,
 	}
 	if o.ReportSrv != "" {
 		env["RD_REPORT_SERVER_URL"] = o.ReportSrv
@@ -143,6 +144,8 @@ func Run(ctx context.Context, o RunOptions) (Result, error) {
 	err = cmd.Run()
 	// On Unix, whatever is left in the package's process group dies before its output is read.
 	reapGroup(cmd)
+	// A killed package never removes its own temp files, DuckDB's spills among them.
+	os.RemoveAll(paths.tmp)
 	if err != nil {
 		switch {
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded):
@@ -155,7 +158,7 @@ func Run(ctx context.Context, o RunOptions) (Result, error) {
 	return ReadResult(paths.out)
 }
 
-type runPaths struct{ pkg, in, out, bin, work, data string }
+type runPaths struct{ pkg, in, out, bin, work, tmp, data string }
 
 // prepare empties and rebuilds the run tree, keeping only data/ from one run to the next. Every
 // directory it removes or creates under the package must be a real directory, so a link left
@@ -167,6 +170,7 @@ func prepare(run string, files Files) (runPaths, error) {
 		out:  filepath.Join(run, "out"),
 		bin:  filepath.Join(run, "bin"),
 		work: filepath.Join(run, "work"),
+		tmp:  filepath.Join(run, "tmp"),
 		data: filepath.Join(run, "data"),
 	}
 	if err := ensureRealDir(run); err != nil {
@@ -175,7 +179,7 @@ func prepare(run string, files Files) (runPaths, error) {
 	if err := ignoreAll(run); err != nil {
 		return p, err
 	}
-	for _, d := range []string{p.pkg, p.in, p.out, p.bin, p.work} {
+	for _, d := range []string{p.pkg, p.in, p.out, p.bin, p.work, p.tmp} {
 		if _, err := os.Lstat(d); err == nil {
 			if err := RealDir(d); err != nil {
 				return p, fmt.Errorf("refusing to empty %s: it is a link or not a directory", d)
@@ -195,7 +199,7 @@ func prepare(run string, files Files) (runPaths, error) {
 	if err != nil {
 		return p, err
 	}
-	p = runPaths{filepath.Join(abs, "pkg"), filepath.Join(abs, "in"), filepath.Join(abs, "out"), filepath.Join(abs, "bin"), filepath.Join(abs, "work"), filepath.Join(abs, "data")}
+	p = runPaths{filepath.Join(abs, "pkg"), filepath.Join(abs, "in"), filepath.Join(abs, "out"), filepath.Join(abs, "bin"), filepath.Join(abs, "work"), filepath.Join(abs, "tmp"), filepath.Join(abs, "data")}
 	for _, rel := range files.Paths {
 		if err := copyFile(filepath.Join(files.Dir, filepath.FromSlash(rel)), filepath.Join(p.pkg, filepath.FromSlash(rel)), files.Modes[rel]); err != nil {
 			return p, err
