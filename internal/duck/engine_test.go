@@ -408,3 +408,19 @@ func TestEngineSpillsToAPrivateDirectoryItRemoves(t *testing.T) {
 		t.Errorf("temp_directory %s still exists after Close (%v)", dir, err)
 	}
 }
+
+func TestEngineSpillDirectoryIsAbsoluteUnderARelativeTMPDIR(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.TempDir reads TMPDIR only on Unix")
+	}
+	d := newDS(t, "ds")
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("rel-tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "rel-tmp")
+	e := openEngine(t, []DatasetSpec{{DS: d}}, nil)
+	if !filepath.IsAbs(e.tempDir) {
+		t.Errorf("temp_directory %q is relative, so it follows the working directory", e.tempDir)
+	}
+}

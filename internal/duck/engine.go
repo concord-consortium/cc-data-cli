@@ -209,7 +209,11 @@ func (e *Engine) lockSandbox(ctx context.Context, allowed []string) error {
 		quoted[i] = sqlStr(d)
 	}
 	// DuckDB's default is .tmp in the working directory, which may be read-only.
-	tempDir, err := os.MkdirTemp("", "cc-data-duckdb-")
+	tempRoot, err := filepath.Abs(os.TempDir())
+	if err != nil {
+		return fmt.Errorf("sandbox setup: %w", err)
+	}
+	tempDir, err := os.MkdirTemp(tempRoot, "cc-data-duckdb-")
 	if err != nil {
 		return fmt.Errorf("sandbox setup: %w", err)
 	}
