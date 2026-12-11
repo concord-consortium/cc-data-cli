@@ -145,7 +145,9 @@ func Run(ctx context.Context, o RunOptions) (Result, error) {
 	// On Unix, whatever is left in the package's process group dies before its output is read.
 	reapGroup(cmd)
 	// A killed package never removes its own temp files, DuckDB's spills among them.
-	os.RemoveAll(paths.tmp)
+	if rerr := os.RemoveAll(paths.tmp); rerr != nil {
+		fmt.Fprintf(o.Stderr, "warning: could not remove the package's temp folder %s: %v\n", paths.tmp, rerr)
+	}
 	if err != nil {
 		switch {
 		case errors.Is(runCtx.Err(), context.DeadlineExceeded):

@@ -264,7 +264,9 @@ func (e *Engine) Close() error {
 		err = e.db.Close()
 	}
 	if e.tempDir != "" {
-		os.RemoveAll(e.tempDir)
+		if rerr := os.RemoveAll(e.tempDir); rerr != nil {
+			fmt.Fprintf(e.warn, "warning: could not remove the spill folder %s: %v\n", e.tempDir, rerr)
+		}
 	}
 	return err
 }

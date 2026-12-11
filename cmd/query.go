@@ -2,6 +2,8 @@ package cmd
 
 import (
 	"context"
+	"os"
+	"os/signal"
 	"strings"
 
 	"github.com/concord-consortium/cc-data-cli/internal/dataset"
@@ -73,13 +75,16 @@ error object on stdout.`,
 			if !validFormat(format) {
 				return output.Usagef("invalid --format %q (want table|csv|json|jsonl)", format)
 			}
-			e, err := duck.Open(context.Background(), specs, allowDirs, output.Stderr())
+			// Ctrl-C cancels the query rather than killing the process, so Close removes the spill folder.
+			ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+			defer stop()
+			e, err := duck.Open(ctx, specs, allowDirs, output.Stderr())
 			if err != nil {
 				return output.Internalf("%v", err)
 			}
 			defer e.Close()
 
-			rows, err := e.Query(context.Background(), args[0])
+			rows, err := e.Query(ctx, args[0])
 			if err != nil {
 				return &output.CLIError{ExitCode: output.ExitInternal, Code: "QUERY_ERROR", Message: err.Error()}
 			}

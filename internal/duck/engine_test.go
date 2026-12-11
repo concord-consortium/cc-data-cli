@@ -409,6 +409,35 @@ func TestEngineSpillsToAPrivateDirectoryItRemoves(t *testing.T) {
 	}
 }
 
+func TestEngineCloseWarnsWhenItCannotRemoveTheSpillDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder its owner cannot empty")
+	}
+	d := newDS(t, "ds")
+	var warn bytes.Buffer
+	e, err := Open(context.Background(), []DatasetSpec{{DS: d}}, nil, &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(e.tempDir, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "spill"), []byte("rows"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700); os.RemoveAll(e.tempDir) })
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close = %v, want the database's own result", err)
+	}
+	if want := "warning: could not remove the spill folder " + e.tempDir; !strings.Contains(warn.String(), want) {
+		t.Errorf("warnings = %q, want %q", warn.String(), want)
+	}
+}
+
 func TestEngineSpillDirectoryIsAbsoluteUnderARelativeTMPDIR(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("os.TempDir reads TMPDIR only on Unix")

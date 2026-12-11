@@ -451,3 +451,22 @@ func TestRunReportsAFailedPackageAndAMissingDisplay(t *testing.T) {
 		t.Errorf("no display.md: err = %v, want OutputRefused", err)
 	}
 }
+
+func TestRunWarnsWhenItCannotRemoveTheTempFolderAndKeepsThePackagesError(t *testing.T) {
+	skipOnWindows(t, "the entrypoint is a shell script")
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a folder whatever its mode")
+	}
+	dir, files := shellPackage(t, "mkdir \"$TMPDIR/locked\"\necho x > \"$TMPDIR/locked/f\"\nchmod 500 \"$TMPDIR/locked\"\nexit 3\n", nil)
+	locked := filepath.Join(dir, RunDirName, "tmp", "locked")
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	var stderr bytes.Buffer
+	_, err := Run(context.Background(), runOpts(t, dir, files, []string{"PATH=" + os.Getenv("PATH")}, &stderr))
+	var failed *Failed
+	if !errors.As(err, &failed) || !strings.Contains(err.Error(), "exit status 3") {
+		t.Errorf("err = %v, want the package's own failure", err)
+	}
+	if want := "warning: could not remove the package's temp folder " + filepath.Join(dir, RunDirName, "tmp"); !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
+	}
+}

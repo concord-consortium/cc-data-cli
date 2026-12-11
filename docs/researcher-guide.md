@@ -766,7 +766,9 @@ such as `.scope.json`, so `build` never ships a class hash in the zip.
 `<dir>/.cc-data-run/pkg/` and starts the package in an empty folder of its own,
 `<dir>/.cc-data-run/work/`, as the runner starts it in its own home folder. It
 writes the runner's `scope.json`, sets the runner's environment variables
-(`RD_DATASET`, `RD_SCOPE_FILE`, `RD_OUTPUT_DIR` and the rest), applies the same
+(`RD_DATASET`, `RD_SCOPE_FILE`, `RD_OUTPUT_DIR` and the rest), points `TMPDIR`
+at a private folder, `<dir>/.cc-data-run/tmp/`, that it deletes when the package
+exits, as the runner does with one inside the home folder, applies the same
 time limit, and reads the result as the runner does, including the 450,560-byte
 (440 KiB) cap on `display.md` and reading `summary.txt` and `counts.json` only to
 64 KiB, so a larger `counts.json` gives no counts. A package that reads a file
@@ -815,8 +817,8 @@ configured for <server>" even though the zip itself passed every check.
 ### Files the commands leave in your package
 
 `.cc-data-run/` (the last run's staged copy, working folder, inputs, outputs and
-the package's data directory) and `.cc-data-build/` (built zips) each carry a `.gitignore`
-of `*`, so git never commits them. **`.cc-data-run/` holds student data**
+the package's data directory) and `.cc-data-build/` (built zips) each carry a
+`.gitignore` of `*`, so git never commits them. **`.cc-data-run/` holds student data**
 (`display.md` is drawn from it), so it is readable only by you, as datasets are.
 `build` never ships either folder, nor any other path starting with a dot.
 
