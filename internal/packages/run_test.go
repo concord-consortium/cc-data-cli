@@ -99,19 +99,27 @@ func TestRunGivesThePackageTheRunnersLayout(t *testing.T) {
 	skipOnWindows(t, "the entrypoint is a shell script")
 	dir, files := shellPackage(t, `env > "$RD_OUTPUT_DIR/../env.txt"
 cp "$RD_SCOPE_FILE" "$RD_OUTPUT_DIR/../scope.json"
-ls -A > "$RD_OUTPUT_DIR/../ls.txt"
-ls -l run.sh > "$RD_OUTPUT_DIR/../mode.txt"
+pwd -P > "$RD_OUTPUT_DIR/../cwd.txt"
+ls -A > "$RD_OUTPUT_DIR/../work.txt"
+ls -A "$(dirname "$0")" > "$RD_OUTPUT_DIR/../ls.txt"
+ls -l "$(dirname "$0")/run.sh" > "$RD_OUTPUT_DIR/../mode.txt"
 echo ok > "$RD_OUTPUT_DIR/display.md"
 `, map[string]string{"local-data/x.csv": "secret"})
 	var stderr bytes.Buffer
 	environ := []string{"PATH=" + os.Getenv("PATH"), "HOME=/home/r", "LC_ALL=C", "https_proxy=http://proxy:3128", "AWS_SECRET_ACCESS_KEY=leak"}
 	o := runOpts(t, dir, files, environ, &stderr)
 	o.CCData = "/opt/shared/bin/cc-data"
+	run := filepath.Join(dir, RunDirName)
+	if err := os.MkdirAll(filepath.Join(run, "work"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(run, "work", "stale.txt"), []byte("last run"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	res, err := Run(context.Background(), o)
 	if err != nil {
 		t.Fatalf("%v\n%s", err, stderr.String())
 	}
-	run := filepath.Join(dir, RunDirName)
 	if res.DisplayPath != filepath.Join(run, "out", "display.md") {
 		t.Errorf("display path %s", res.DisplayPath)
 	}
@@ -125,6 +133,7 @@ echo ok > "$RD_OUTPUT_DIR/display.md"
 		"RD_DATA_DIR":          filepath.Join(run, "data"),
 		"RD_SCOPE_FILE":        filepath.Join(run, "in", "scope.json"),
 		"RD_OUTPUT_DIR":        filepath.Join(run, "out"),
+		"TMPDIR":               filepath.Join(run, "tmp"),
 		"RD_REPORT_SERVER_URL": "https://report.example",
 		"LC_ALL":               "C",
 		"HOME":                 "/home/r",
@@ -160,12 +169,30 @@ echo ok > "$RD_OUTPUT_DIR/display.md"
 		t.Errorf("scope.json keys = %v", keys)
 	}
 
+	cwd, err := os.ReadFile(filepath.Join(run, "cwd.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantCwd, err := filepath.EvalSymlinks(filepath.Join(run, "work"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(string(cwd)); got != wantCwd {
+		t.Errorf("working directory %s, want %s", got, wantCwd)
+	}
+	work, err := os.ReadFile(filepath.Join(run, "work.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Fields(string(work)); len(got) != 0 {
+		t.Errorf("working directory starts holding %v, want it empty", got)
+	}
 	ls, err := os.ReadFile(filepath.Join(run, "ls.txt"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if got := strings.Fields(string(ls)); strings.Join(got, ",") != "manifest.json,run.sh" {
-		t.Errorf("working directory holds %v, want only what build ships", got)
+		t.Errorf("staged package holds %v, want only what build ships", got)
 	}
 	mode, err := os.ReadFile(filepath.Join(run, "mode.txt"))
 	if err != nil {
@@ -255,7 +282,7 @@ func TestRunWarnsAndRunsWhenApplicabilityIsUnconfirmed(t *testing.T) {
 
 func TestRunKillsAtTheBound(t *testing.T) {
 	skipOnWindows(t, "the entrypoint is a shell script")
-	dir, files := shellPackage(t, "sleep 30 &\nwait\n", nil)
+	dir, files := shellPackage(t, "echo spill > \"$TMPDIR/spill\"\nsleep 30 &\nwait\n", nil)
 	var stderr bytes.Buffer
 	o := runOpts(t, dir, files, []string{"PATH=" + os.Getenv("PATH")}, &stderr)
 	o.Timeout = 300 * time.Millisecond
@@ -264,6 +291,9 @@ func TestRunKillsAtTheBound(t *testing.T) {
 	var failed *Failed
 	if !errors.As(err, &failed) || !strings.Contains(err.Error(), "past its") || time.Since(start) > 5*time.Second {
 		t.Errorf("err = %v after %v", err, time.Since(start))
+	}
+	if _, err := os.Stat(filepath.Join(dir, RunDirName, "tmp", "spill")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("a killed package's temp file outlived the run (%v)", err)
 	}
 }
 
@@ -392,7 +422,7 @@ func TestRunKeepsItsTreePrivate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for rel, want := range map[string]os.FileMode{
-		".": 0o700, "pkg": 0o700, "in": 0o700, "out": 0o700, "bin": 0o700, "data": 0o700,
+		".": 0o700, "pkg": 0o700, "in": 0o700, "out": 0o700, "bin": 0o700, "work": 0o700, "data": 0o700,
 		"in/scope.json": 0o600, ".gitignore": 0o600,
 	} {
 		info, err := os.Stat(filepath.Join(run, rel))
@@ -419,5 +449,24 @@ func TestRunReportsAFailedPackageAndAMissingDisplay(t *testing.T) {
 	var refused *OutputRefused
 	if !errors.As(err, &refused) || !strings.Contains(err.Error(), "no display.md") {
 		t.Errorf("no display.md: err = %v, want OutputRefused", err)
+	}
+}
+
+func TestRunWarnsWhenItCannotRemoveTheTempFolderAndKeepsThePackagesError(t *testing.T) {
+	skipOnWindows(t, "the entrypoint is a shell script")
+	if os.Geteuid() == 0 {
+		t.Skip("root removes a folder whatever its mode")
+	}
+	dir, files := shellPackage(t, "mkdir \"$TMPDIR/locked\"\necho x > \"$TMPDIR/locked/f\"\nchmod 500 \"$TMPDIR/locked\"\nexit 3\n", nil)
+	locked := filepath.Join(dir, RunDirName, "tmp", "locked")
+	t.Cleanup(func() { os.Chmod(locked, 0o700) })
+	var stderr bytes.Buffer
+	_, err := Run(context.Background(), runOpts(t, dir, files, []string{"PATH=" + os.Getenv("PATH")}, &stderr))
+	var failed *Failed
+	if !errors.As(err, &failed) || !strings.Contains(err.Error(), "exit status 3") {
+		t.Errorf("err = %v, want the package's own failure", err)
+	}
+	if want := "warning: could not remove the package's temp folder " + filepath.Join(dir, RunDirName, "tmp"); !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr = %q, want it to contain %q", stderr.String(), want)
 	}
 }

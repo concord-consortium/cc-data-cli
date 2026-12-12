@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -374,5 +375,81 @@ func appendPage(t *testing.T, seg *store.Segment, recs [][]byte, at time.Time, k
 	}
 	if err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestEngineSpillsToAPrivateDirectoryItRemoves(t *testing.T) {
+	d := newDS(t, "ds")
+	e, err := Open(context.Background(), []DatasetSpec{{DS: d}}, nil, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(e.tempDir) })
+	var dir string
+	if err := e.conn.QueryRowContext(context.Background(), "SELECT current_setting('temp_directory')").Scan(&dir); err != nil {
+		t.Fatal(err)
+	}
+	if dir != e.tempDir || !filepath.IsAbs(dir) {
+		t.Fatalf("temp_directory = %q, want the engine's own absolute directory %q", dir, e.tempDir)
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o700 {
+		t.Errorf("temp_directory is %o, want 0700: a spill can hold student data", info.Mode().Perm())
+	}
+	if rows, err := e.Query(context.Background(), "SET temp_directory = '.tmp'"); err == nil {
+		rows.Close()
+		t.Error("a query could move temp_directory")
+	}
+	e.Close()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("temp_directory %s still exists after Close (%v)", dir, err)
+	}
+}
+
+func TestEngineCloseWarnsWhenItCannotRemoveTheSpillDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs a folder its owner cannot empty")
+	}
+	d := newDS(t, "ds")
+	var warn bytes.Buffer
+	e, err := Open(context.Background(), []DatasetSpec{{DS: d}}, nil, &warn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(e.tempDir, "locked")
+	if err := os.Mkdir(locked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "spill"), []byte("rows"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(locked, 0o700); os.RemoveAll(e.tempDir) })
+	if err := e.Close(); err != nil {
+		t.Fatalf("Close = %v, want the database's own result", err)
+	}
+	if want := "warning: could not remove the spill folder " + e.tempDir; !strings.Contains(warn.String(), want) {
+		t.Errorf("warnings = %q, want %q", warn.String(), want)
+	}
+}
+
+func TestEngineSpillDirectoryIsAbsoluteUnderARelativeTMPDIR(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("os.TempDir reads TMPDIR only on Unix")
+	}
+	d := newDS(t, "ds")
+	t.Chdir(t.TempDir())
+	if err := os.Mkdir("rel-tmp", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("TMPDIR", "rel-tmp")
+	e := openEngine(t, []DatasetSpec{{DS: d}}, nil)
+	if !filepath.IsAbs(e.tempDir) {
+		t.Errorf("temp_directory %q is relative, so it follows the working directory", e.tempDir)
 	}
 }
